@@ -41,6 +41,12 @@ and the working tree gets committed.
 Files of type `user` and `reference` are long-lived facts, not lessons; leave
 them where they are.
 
+Any memory file may link another with `[[<name>]]`, where `<name>` is the
+target's frontmatter `name` (Claude Code's auto-memory writes these too). Keep
+them when rewriting a file, and repoint them when the target is merged,
+archived or deleted; `lesson-titles.mjs --check` lists links that resolve to no
+file as `LINK?`.
+
 ## 2. Lesson topic files
 
 One file per *topic*, not per lesson and not per task. A topic is an area of

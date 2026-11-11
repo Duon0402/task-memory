@@ -63,7 +63,7 @@ them by title before every commit, MR or review reply.
 each (`seen · file § title`, `--grep` to filter, `--show` to print one in
 full), so a session can shortlist by title before reading rule bodies.
 `--check` runs every code trigger over the project and reports how many files
-it matches, flagging triggers too wide to `ask` on and regexes that are broken.
+it matches, flagging triggers too wide to `ask` on and regexes that are broken, and lists `[[links]]` between memory files that no longer resolve.
 
 A `file` trigger sees existing code too, but only near the lines being edited
 (`· near <lines>`, default 40), and an `ask` stops being raised for a file once the user has allowed one such edit in the session; a denied edit that is retried is asked again.

@@ -6,7 +6,8 @@
 //   lesson-titles.mjs --grep "HModal|Barcode"
 //   lesson-titles.mjs --show "HModal"     print the full rule(s) whose "file § title" contains the text
 //   lesson-titles.mjs --check [--root src]  run every content/file trigger over the code under
-//                                         root: how many files it matches, and which regexes are broken
+//                                         root: how many files it matches, and which regexes are broken;
+//                                         also lists [[links]] between memory files that resolve to no file
 //   options: --archive (include lesson_archive.md), --dir <memory dir>
 //
 // --grep matches title, How to apply, Except and trigger patterns but prints only
@@ -104,6 +105,33 @@ export function checkTriggers(rules, files, readFile = (f) => fs.readFileSync(f,
   return out
 }
 
+// [[slug]] links between memory files resolve by frontmatter `name:` or by file stem.
+// An unresolved link may be an intentional placeholder, so it is reported, not treated as broken.
+export function checkLinks(files) {
+  const known = new Set()
+  for (const [file, text] of files) {
+    known.add(file.replace(/\.md$/, ''))
+    const m = text.match(/^---\n[\s\S]*?^name:\s*(.+?)\s*$/m)
+    if (m) known.add(m[1].replace(/^["']|["']$/g, ''))
+  }
+  const out = []
+  for (const [file, text] of files) {
+    for (const m of text.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
+      const slug = m[1].trim()
+      if (!known.has(slug)) out.push(`LINK?  · ${file} → [[${slug}]]`)
+    }
+  }
+  return out
+}
+
+function memoryFiles(dir) {
+  let names = []
+  try {
+    names = fs.readdirSync(dir).filter((f) => f.endsWith('.md'))
+  } catch {}
+  return names.sort().map((f) => [f, read(path.join(dir, f))])
+}
+
 function main(argv) {
   const opt = (name) => {
     const i = argv.indexOf(name)
@@ -115,7 +143,9 @@ function main(argv) {
   if (argv.includes('--check')) {
     const root = path.resolve(opt('--root') || (fs.existsSync('src') ? 'src' : '.'))
     const lines = checkTriggers(rules, codeFiles(root))
+    const links = checkLinks(memoryFiles(dir))
     process.stdout.write((lines.length ? lines.join('\n') : '(no content/file triggers)') + '\n')
+    if (links.length) process.stdout.write(links.join('\n') + '\n')
     return
   }
   const show = opt('--show')

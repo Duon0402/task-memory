@@ -51,3 +51,12 @@ test('check counts matching files per trigger, flags wide ask/block triggers and
   assert.match(out.find((l) => l.includes('Narrow')), /^ok {5}· 1 files/)
   assert.match(out.find((l) => l.includes('Broken')), /^BROKEN/)
 })
+
+test('check lists [[links]] that resolve to no memory file by name or file stem', async () => {
+  const { checkLinks } = await import('../../skills/capture-lessons/scripts/lesson-titles.mjs')
+  const files = [
+    ['lesson_be.md', '---\nname: lesson-be\n---\nsee [[reference-repo]] and [[lesson-gone|old]]'],
+    ['reference_repo.md', '---\nname: reference-repo\n---\nback to [[lesson-be]] and [[lesson_be]]'],
+  ]
+  assert.deepEqual(checkLinks(files), ['LINK?  · lesson_be.md → [[lesson-gone]]'])
+})

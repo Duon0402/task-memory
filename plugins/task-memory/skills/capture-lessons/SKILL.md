@@ -166,6 +166,11 @@ This is what keeps memory from growing, so do it even when step 3 kept nothing.
   tell, ask rather than guess.
 - **Fix misplaced scope** — project-independent rules sitting in project
   memory move to the global section.
+- **Repoint links.** Memory files may link each other with `[[<name>]]`
+  (format.md §1). When this run merges, archives or deletes a file, rewrite
+  every `[[<its name>]]` to the file that now holds the content. Then
+  `scripts/lesson-titles.mjs --check` lists remaining `LINK?` lines: fix the
+  ones this run caused; leave others, which may be intentional placeholders.
 
 The first run on an existing memory dir may have a lot to digest. When the
 plan touches more than a handful of files, show it and get a yes before
