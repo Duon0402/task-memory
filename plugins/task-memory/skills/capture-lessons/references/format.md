@@ -194,9 +194,11 @@ under `# <topic>` headings, plus an `Archived <YYYY-MM-DD> — <reason>` line.
 
 A rule that has not recurred for a long time has most likely been *working* —
 that is not a reason to delete it. Archive instead: it leaves the index (no
-context cost) but is not lost. Delete outright only when the rule is obsolete —
+context cost) but is not lost. Delete outright only when the rule is wholly obsolete —
 the project dropped the library, the process changed, the user reversed the
-preference.
+preference. When only part of it is outdated (a library version fixed the
+bug it guarded against, a BE field was renamed), rewrite it in place instead —
+see *Outdated rules* in the capture skill.
 
 If an archived rule's mistake happens again, move it back into its topic file
 and count it as a slip.

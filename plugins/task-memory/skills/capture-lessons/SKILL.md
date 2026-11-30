@@ -101,6 +101,7 @@ prevented this?**
 | No, but same root cause | `eslint --fix` reformatted a whole file | **Generalise** the rule ("never run a formatter or auto-fixer over whole files"), keep both tools as examples, bump `Seen`. Not a slip — the rule was too narrow, not ignored |
 | No — the rule needs an exception | "resize before upload" broke signature images, which must stay sharp | Add an `Except:` line to the rule; do not bump `Seen` |
 | No — different cause, same area | uploads failed because the file-count limit was missed | New rule in the same topic file |
+| The rule *was* followed and that caused the defect | the rule said "pass a no-op onClose"; the library's new version fixed the bug and review asked to drop the no-op | **Rewrite the rule in place** to the current truth (see *Outdated rules* below). Count the task in `Seen`, but it is **not** a slip — the rule was wrong, not ignored |
 
 When generalising, keep the concrete examples in the rule. A rule abstracted
 into "be careful with formatting" no longer tells anyone what to do.
@@ -129,6 +130,18 @@ Then:
   double-count.
 - **No match** → add it to the best-fitting existing topic file; create a new
   topic file only when none fits.
+
+**Outdated rules.** When a library version, BE command, process or user
+decision changes what a rule says — learnt from review, the user, or a diff —
+rewrite every part of the rule that states the old truth: title, body, **How to
+apply**, `**Trigger:**` lines, the topic file's `description` and the index
+hook. Never append a dated "Update: …" paragraph under an unchanged title: the
+hook and the index show the title and How to apply, so the old instruction
+keeps being served. Keep the old behaviour only in **Why**, as history ("before
+v1.4.0 …"). Then grep the whole memory dir (lessons, archive, task files,
+global section) for the changed thing — component, command, version — and fix
+every other place that still states the old truth. If nothing of the rule is
+still true, delete it (format.md §4).
 
 Keep rules ordered by `Seen` and update each file's `seen` / `last_seen`.
 
@@ -166,6 +179,14 @@ This is what keeps memory from growing, so do it even when step 3 kept nothing.
   tell, ask rather than guess.
 - **Fix misplaced scope** — project-independent rules sitting in project
   memory move to the global section.
+- **Check version-bound rules.** For every rule that names a library version
+  (`≥1.4.0`, `<2.0`, "since v3"), compare it with the project's manifest
+  (`package.json`, lockfile, `build.gradle`, …). If the version in use no longer
+  matches what the rule assumes, rewrite it per *Outdated rules* (step 5).
+- **Trim task files.** Each task file must reflect the task's *current* state
+  within its budget (format.md §8). A later decision that reverses an earlier
+  one replaces that line — do not keep both. Fix a stale `description` /
+  `status` too, since the index line is built from them.
 - **Repoint links.** Memory files may link each other with `[[<name>]]`
   (format.md §1). When this run merges, archives or deletes a file, rewrite
   every `[[<its name>]]` to the file that now holds the content. Then
@@ -186,7 +207,10 @@ and oldest `last_seen`. Never archive a rule that slipped in this run.
 ### 8. Update the task file
 
 Bring `task_<id>.md` up to date (commits, what is pending, decisions) and set
-`last_capture` to today. Add to `corrections` the number of times since the
+`last_capture` to today. Rewrite, don't append: a decision the user later
+reversed, a removed field, an undone layout change are deleted or replaced,
+not left next to the new one with a later date — a future session cannot tell
+which line wins. Stay within the task-file budget (format.md §8). Add to `corrections` the number of times since the
 last capture that the user or a reviewer had to fix something Claude got
 wrong — including ones dropped as task-specific. A new preference or decision
 ("make the button green") is not a correction, and neither is a bug Claude
