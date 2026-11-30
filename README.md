@@ -46,7 +46,7 @@ against what Claude is about to do:
 ```
 
 - `remind` adds the rule to Claude's context, once per session.
-- `ask` pauses and asks you.
+- `ask` pauses and asks you; Claude gets the rule too.
 - `block` refuses the action and tells Claude why.
 
 Code written through Bash counts too: a command that writes files (heredoc,

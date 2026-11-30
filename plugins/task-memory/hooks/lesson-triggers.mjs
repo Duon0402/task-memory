@@ -28,7 +28,12 @@ const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|cs|py|java|kt|swift|dart|go|rb|php|c
 
 export function memoryDir(input) {
   if (process.env.TASK_MEMORY_DIR) return process.env.TASK_MEMORY_DIR
-  if (input.transcript_path) return path.join(path.dirname(input.transcript_path), 'memory')
+  if (input.transcript_path) {
+    // A subagent's transcript lives in <project>/<session>/subagents/.
+    let dir = path.dirname(input.transcript_path)
+    if (path.basename(dir) === 'subagents') dir = path.dirname(path.dirname(dir))
+    return path.join(dir, 'memory')
+  }
   const cwd = input.cwd || process.cwd()
   return path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), 'memory')
 }
@@ -355,11 +360,14 @@ export function decide(input, units, store) {
   if (level === 'remind') {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `${header}\n\n${text}` } }
   }
+  // The reason of an `ask` is shown to the user only; additionalContext is what
+  // Claude sees, so the rule (and any reminders marked shown above) reach it too.
   return {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: level === 'block' ? 'deny' : 'ask',
       permissionDecisionReason: `${header}\n\n${text}`,
+      ...(level === 'ask' && { additionalContext: `${header}\n\n${text}` }),
     },
   }
 }

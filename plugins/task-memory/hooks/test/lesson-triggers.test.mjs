@@ -279,3 +279,24 @@ test('block fires every time; long global titles are shortened in checkpoint lis
   assert.match(text, /x{80,}… \(global\)/)
   assert.doesNotMatch(text, /x{100}/)
 })
+
+test('an ask also reaches Claude: the rule and reminders bundled with it go to additionalContext, deny does not need it', () => {
+  const both = [
+    ...parseUnits('## Remind on src\n**How to apply:** remind me.\n**Trigger:** edit `src/**` · remind\n', 'a.md'),
+    ...parseUnits('## Ask on X\n**How to apply:** ask me.\n**Trigger:** edit `src/X.tsx` · ask\n', 'b.md'),
+  ]
+  const out = decide({ cwd, tool_name: 'Write', tool_input: { file_path: `${cwd}/src/X.tsx`, content: 'x' } }, both, store()).hookSpecificOutput
+  assert.equal(out.permissionDecision, 'ask')
+  assert.match(out.additionalContext, /Remind on src[\s\S]*remind me/)
+  assert.match(out.additionalContext, /Ask on X[\s\S]*ask me/)
+  const deny = decide({ cwd, tool_name: 'Bash', tool_input: { command: 'npx prettier --write src' } }, units, store()).hookSpecificOutput
+  assert.equal(deny.permissionDecision, 'deny')
+  assert.equal(deny.additionalContext, undefined)
+})
+
+test('memory dir of a subagent is the project memory, not one under its session', async () => {
+  const { memoryDir } = await import('../lesson-triggers.mjs')
+  const project = '/Users/u/.claude/projects/-Users-u-app'
+  assert.equal(memoryDir({ transcript_path: `${project}/abc.jsonl` }), `${project}/memory`)
+  assert.equal(memoryDir({ transcript_path: `${project}/abc/subagents/agent-1.jsonl` }), `${project}/memory`)
+})
