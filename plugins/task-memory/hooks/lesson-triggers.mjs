@@ -126,12 +126,17 @@ const WRITES = [
 ]
 
 // Heredoc bodies are data (file content, a script), not the command being run:
-// bash triggers and checkpoints look at the command without them.
+// bash triggers and checkpoints look at the command without them. A body that
+// becomes an argument — `-m "$(cat <<EOF …)"`, or `git commit -F - <<EOF` — is
+// part of the command (a commit message, an MR description) and is kept.
+const HEREDOC_ARGUMENT = /\$\(\s*cat\s+<<|\bgit\s+commit\b/
+
 export function withoutHeredocs(command) {
   const lines = command.split('\n')
   const out = []
   for (let i = 0; i < lines.length; i++) {
     out.push(lines[i])
+    if (HEREDOC_ARGUMENT.test(lines[i])) continue
     const tags = [...lines[i].matchAll(/<<-?\s*(['"]?)([\w-]+)\1/g)].map((m) => m[2])
     for (const tag of tags) {
       while (i + 1 < lines.length && lines[i + 1].trim() !== tag) i++

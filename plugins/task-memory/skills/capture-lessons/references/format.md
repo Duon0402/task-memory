@@ -157,7 +157,9 @@ each review point") have no pattern to match. Give them a checkpoint instead:
 
 At that moment the hook lists every matching checkpoint rule by title, every
 time (titles only, so it stays cheap). Heredoc bodies in a command are ignored
-when matching `bash` triggers and checkpoints — they are data, not the command.
+when matching `bash` triggers and checkpoints — they are data, not the command —
+except a heredoc that becomes an argument (`-m "$(cat <<EOF …)"`, `git commit -F -
+<<EOF`), such as a commit message or an MR description, which is matched.
 
 Reminders already given are forgotten when the context is compacted
 (`SessionStart` with source `compact`), so each rule can be raised again after

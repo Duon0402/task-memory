@@ -206,6 +206,17 @@ test('bash triggers and checkpoints ignore heredoc bodies', () => {
   assert.equal(decide({ cwd, tool_name: 'Bash', tool_input: { command: real } }, units, store()).hookSpecificOutput.permissionDecision, 'deny')
 })
 
+test('a heredoc that becomes an argument (commit message, MR body) is part of the command', async () => {
+  const { withoutHeredocs } = await import('../lesson-triggers.mjs')
+  const viaSubst = "git commit -m \"$(cat <<'EOF'\nfeat: x\n\nCo-Authored-By: Bot <b@x>\nEOF\n)\""
+  assert.match(withoutHeredocs(viaSubst), /Co-Authored-By/)
+  const viaStdin = "git commit -F - <<'EOF'\nfeat: x\nCo-Authored-By: Bot\nEOF"
+  assert.match(withoutHeredocs(viaStdin), /Co-Authored-By/)
+  const pr = "gh pr create --body \"$(cat <<'EOF'\n🤖 Generated with x\nEOF\n)\""
+  assert.match(withoutHeredocs(pr), /Generated with/)
+  assert.doesNotMatch(withoutHeredocs("python3 - <<'X'\ngit commit -m y\nX"), /git commit/)
+})
+
 test('file triggers see the whole file after the edit, including old code the edit does not touch', async () => {
   const fs = await import('node:fs')
   const os = await import('node:os')
