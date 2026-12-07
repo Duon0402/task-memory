@@ -22,7 +22,7 @@ Keep the frontmatter keys that system already uses (`name`, `description`,
 
 | Kind | Location |
 |---|---|
-| Project memory dir | The directory named in the system prompt line "You have a persistent file-based memory at `...`". If that line is missing, use `~/.claude/projects/<cwd with every "/" and "." replaced by "-">/memory/`. |
+| Project memory dir | The directory named in the system prompt line "You have a persistent file-based memory at `...`". If that line is missing: the `autoMemoryDirectory` setting (`.claude/settings.local.json`, else `~/.claude/settings.json`) if set, else `~/.claude/projects/<the directory the session started in, every non-alphanumeric character replaced by "-">/memory/`. |
 | Project lessons | `<memory dir>/lesson_<topic>.md` |
 | Archive | `<memory dir>/lesson_archive.md` (not listed in the index) |
 | Task memory | `<memory dir>/task_<task-id>.md` |
@@ -47,6 +47,12 @@ them when rewriting a file, and repoint them when the target is merged,
 archived or deleted; `lesson-titles.mjs --check` lists links that resolve to no
 file as `LINK?`.
 
+**Quote `description`.** Frontmatter is YAML, and a description naturally reads
+"<area>: <rule>" — an unquoted `: ` there makes Claude Code fail with "Failed to
+parse frontmatter … Nested mappings are not allowed in compact mappings", and an
+unquoted ` #` silently cuts the value. Always write `description: "<…>"` (escape
+any `"` inside as `\"`). `--check` reports such lines as `FRONTMATTER?`.
+
 ## 2. Lesson topic files
 
 One file per *topic*, not per lesson and not per task. A topic is an area of
@@ -57,7 +63,7 @@ project actually does; reuse an existing topic whenever one fits.
 ```markdown
 ---
 name: lesson-<topic>
-description: <one line: the area + its 2-3 most important rules as keywords>
+description: "<one line: the area + its 2-3 most important rules as keywords>"
 metadata:
   type: feedback
   seen: <sum of the rule counters below>
@@ -111,6 +117,11 @@ holds old bad code stays quiet.
 
 Read-only commands (`grep`, `cat`, `sed -n`) never match `content` or `edit`,
 so searching for a pattern does not raise the lesson about writing it.
+
+`bash` triggers and checkpoints ignore quoted text handed to other programs:
+`echo "git push"` or `grep "glab mr create" notes.md` runs neither. Quoted
+arguments of `git`, `glab` and `gh` are kept, so a trigger on a commit message
+or MR body (attribution, template) still fires.
 
 The reminder shows only the title, **How to apply**, any **Except** and the
 file the rule lives in; Why and history stay in the file. A `remind` rule is
@@ -210,7 +221,7 @@ Short-lived working notes so the next session can pick a task up.
 ```markdown
 ---
 name: task-<task-id>
-description: <task title> — <current status in a few words>
+description: "<task title> — <current status in a few words>"
 metadata:
   type: project
   task: <task-id>

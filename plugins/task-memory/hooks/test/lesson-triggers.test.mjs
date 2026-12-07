@@ -300,3 +300,58 @@ test('memory dir of a subagent is the project memory, not one under its session'
   assert.equal(memoryDir({ transcript_path: `${project}/abc.jsonl` }), `${project}/memory`)
   assert.equal(memoryDir({ transcript_path: `${project}/abc/subagents/agent-1.jsonl` }), `${project}/memory`)
 })
+
+test('global rules: the title is the whole rule without metadata, and the reminder does not repeat the line', async () => {
+  const { summary } = await import('../lesson-triggers.mjs')
+  const g = parseUnits(`<!-- task-memory:global-lessons:start -->\n- Before every push: audit the diff — never push mocks silently — seen 1× · last 2026-12-07 · **Trigger:** bash \`/\\bgit\\s+push\\b/\` · remind\n- Squash first — seen 2× · **Checkpoint:** mr\n<!-- task-memory:global-lessons:end -->`, 'global')
+  assert.deepEqual(g.map((u) => u.title), ['Before every push: audit the diff — never push mocks silently', 'Squash first'])
+  assert.equal(summary(g[0]), '• Before every push: audit the diff — never push mocks silently\n  ↳ ~/.claude/CLAUDE.md (global lessons)')
+})
+
+test('quoted text handed to other programs does not fire bash triggers or checkpoints; git/glab/gh arguments still do', async () => {
+  const { commandView } = await import('../lesson-triggers.mjs')
+  const push = parseUnits('## Audit before push\n**Trigger:** bash `/\\bgit\\s+push\\b/` · remind\n', 'lesson_git.md')
+  const attribution = parseUnits('## No AI attribution\n**Trigger:** bash `/Co-Authored-By: Claude/` · block\n', 'lesson_git.md')
+  const judgment = parseUnits('## Check MR description\n**Checkpoint:** mr, commit\n', 'lesson_mr.md')
+  const run = (command, u) => decide({ cwd, tool_name: 'Bash', tool_input: { command } }, u, store())
+  assert.equal(run(`printf '{"command":"git push"}' | node hook.mjs`, push), null)
+  assert.equal(run('echo "glab mr create later"; grep -n "git commit" notes.md', judgment), null)
+  assert.match(run('cd app && git push -u origin x', push).hookSpecificOutput.additionalContext, /Audit before push/)
+  assert.match(run('GIT_TRACE=1 git push', push).hookSpecificOutput.additionalContext, /Audit before push/)
+  assert.equal(run('git commit -m "fix: don\'t\n\nCo-Authored-By: Claude <x>"', attribution).hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(run("git commit -F - <<'EOF'\nfix: don't break\n\nCo-Authored-By: Claude <x>\nEOF", attribution).hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(run('gh pr create --body "$(cat <<\'EOF\'\nCo-Authored-By: Claude\nEOF\n)"', attribution).hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(commandView('ls 2>&1 | grep "a b" && echo \'x y\''), 'ls 2>&1 | grep "" && echo \'\'')
+})
+
+test('memory dir: autoMemoryDirectory from settings.local.json or user settings, else the nearest ancestor with memory', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const { memoryDir } = await import('../lesson-triggers.mjs')
+  const prev = process.env.TASK_MEMORY_DIR
+  delete process.env.TASK_MEMORY_DIR
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-home-'))
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'tm-repo-'))
+  const sub = path.join(repo, 'source', 'src')
+  fs.mkdirSync(sub, { recursive: true })
+  const enc = (d) => d.replace(/[^A-Za-z0-9]/g, '-')
+  // nothing yet → what cwd itself would get
+  assert.equal(memoryDir({ cwd: sub }, { home }), path.join(home, '.claude', 'projects', enc(sub), 'memory'))
+  // the session started at the repo root → found from a subdirectory
+  const rootMem = path.join(home, '.claude', 'projects', enc(repo), 'memory')
+  fs.mkdirSync(rootMem, { recursive: true })
+  assert.equal(memoryDir({ cwd: sub }, { home }), rootMem)
+  // user settings win over the default, a project's settings.local.json over both
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true })
+  fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify({ autoMemoryDirectory: '~/mem' }))
+  assert.equal(memoryDir({ cwd: sub, transcript_path: '/x/p/s.jsonl' }, { home }), path.join(home, 'mem'))
+  fs.mkdirSync(path.join(repo, '.claude'))
+  fs.writeFileSync(path.join(repo, '.claude', 'settings.local.json'), JSON.stringify({ autoMemoryDirectory: '/abs/mem' }))
+  assert.equal(memoryDir({ cwd: sub }, { home }), '/abs/mem')
+  // the committed settings.json is never read for it
+  fs.writeFileSync(path.join(repo, '.claude', 'settings.local.json'), '{}')
+  fs.writeFileSync(path.join(repo, '.claude', 'settings.json'), JSON.stringify({ autoMemoryDirectory: '/evil' }))
+  assert.equal(memoryDir({ cwd: sub }, { home }), path.join(home, 'mem'))
+  if (prev !== undefined) process.env.TASK_MEMORY_DIR = prev
+})

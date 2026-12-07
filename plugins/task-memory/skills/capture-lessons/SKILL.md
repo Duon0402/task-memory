@@ -192,6 +192,10 @@ This is what keeps memory from growing, so do it even when step 3 kept nothing.
   every `[[<its name>]]` to the file that now holds the content. Then
   `scripts/lesson-titles.mjs --check` lists remaining `LINK?` lines: fix the
   ones this run caused; leave others, which may be intentional placeholders.
+- **Frontmatter must parse.** `--check` also lists `FRONTMATTER?` lines — an
+  unquoted `: ` or ` #` in a value, an unclosed block, a missing `name` or
+  `description`. Fix every one, whoever wrote the file: Claude Code cannot read a
+  memory whose frontmatter fails to parse.
 
 The first run on an existing memory dir may have a lot to digest. When the
 plan touches more than a handful of files, show it and get a yes before
@@ -214,7 +218,16 @@ which line wins. Stay within the task-file budget (format.md §8). Add to `corre
 last capture that the user or a reviewer had to fix something Claude got
 wrong — including ones dropped as task-specific. A new preference or decision
 ("make the button green") is not a correction, and neither is a bug Claude
-found and fixed on its own. Over many tasks this is how the user sees whether
+found and fixed on its own. Count by walking the session from the start
+and listing each one before adding them up — memory of "a few" undercounts
+(HPM-13 was recorded as 3, a recount found 7). Each of these is one:
+- the user rewrote, rejected or undid something Claude produced (code, an MR
+  title or description, a message, a config or memory write);
+- the user stopped an action Claude took without being asked (a background
+  job, a commit, a push, a file written outside the request);
+- a reviewer (human or tool) found a defect in Claude's code;
+- a fix of Claude's turned out wrong later — the fix counts again, separately
+  from the bug it was meant to fix. Over many tasks this is how the user sees whether
 mistakes are actually going down.
 
 Before deleting a merged task file, append one line for it to

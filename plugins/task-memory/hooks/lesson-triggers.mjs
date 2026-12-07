@@ -26,16 +26,57 @@ const CHECKPOINT_EVENTS = {
 }
 const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|cs|py|java|kt|swift|dart|go|rb|php|css|scss)$/i
 
-export function memoryDir(input) {
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+// Claude Code's `autoMemoryDirectory` setting moves a project's memory out of
+// ~/.claude/projects/. It is honoured from .claude/settings.local.json (nearest one
+// at or above cwd) and from user settings, never from the committed
+// .claude/settings.json — the same sources Claude Code itself reads it from.
+export function configuredMemoryDir(cwd, home = os.homedir()) {
+  const sources = []
+  for (let dir = cwd; dir; dir = path.dirname(dir)) {
+    sources.push(path.join(dir, '.claude', 'settings.local.json'))
+    if (dir === path.dirname(dir)) break
+  }
+  sources.push(path.join(home, '.claude', 'settings.json'))
+  for (const file of sources) {
+    const value = readJson(file)?.autoMemoryDirectory
+    if (typeof value !== 'string' || !value.trim()) continue
+    if (value.startsWith('~/')) return path.join(home, value.slice(2))
+    if (path.isAbsolute(value)) return value
+  }
+  return null
+}
+
+const encode = (dir) => dir.replace(/[^A-Za-z0-9]/g, '-')
+
+export function memoryDir(input, { home = os.homedir() } = {}) {
   if (process.env.TASK_MEMORY_DIR) return process.env.TASK_MEMORY_DIR
+  const cwd = input.cwd || process.cwd()
+  const configured = configuredMemoryDir(cwd, home)
+  if (configured) return configured
   if (input.transcript_path) {
     // A subagent's transcript lives in <project>/<session>/subagents/.
     let dir = path.dirname(input.transcript_path)
     if (path.basename(dir) === 'subagents') dir = path.dirname(path.dirname(dir))
     return path.join(dir, 'memory')
   }
-  const cwd = input.cwd || process.cwd()
-  return path.join(os.homedir(), '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), 'memory')
+  // No transcript (a script run by hand): the memory belongs to the directory the
+  // session started in, which may be above cwd — e.g. `--check` run from src/.
+  // Take the nearest ancestor that has a memory dir; none → the one cwd would get.
+  const projects = path.join(home, '.claude', 'projects')
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const candidate = path.join(projects, encode(dir), 'memory')
+    if (fs.existsSync(candidate)) return candidate
+    if (dir === path.dirname(dir)) break
+  }
+  return path.join(projects, encode(cwd), 'memory')
 }
 
 function globalFile() {
@@ -66,7 +107,9 @@ export function parseRules(text, source) {
     const end = text.indexOf(GLOBAL_END)
     if (start < 0 || end < start) return units
     for (const line of text.slice(start, end).split('\n')) {
-      if (line.startsWith('- ')) push(line.slice(2).split(' — ')[0], line)
+      // The title is the whole rule: everything before its metadata (` — seen N×`,
+      // a trigger or a checkpoint). A rule may itself contain ` — `.
+      if (line.startsWith('- ')) push(globalTitle(line.slice(2)), line)
     }
     return units
   }
@@ -75,6 +118,13 @@ export function parseRules(text, source) {
     push(title.trim(), rest.join('\n'))
   }
   return units
+}
+
+export function globalTitle(text) {
+  return text
+    .replace(/\s+—\s+seen \d+×[\s\S]*$/i, '')
+    .replace(/\s*·?\s*\*\*(Trigger|Checkpoint):\*\*[\s\S]*$/, '')
+    .trim()
 }
 
 export function parseUnits(text, source) {
@@ -149,6 +199,115 @@ export function withoutHeredocs(command) {
     }
   }
   return out.join('\n')
+}
+
+// What bash triggers and checkpoints look at. Quoted text is data for the
+// program it is handed to — `echo "git push"`, `grep "glab mr create" f`,
+// `printf '{"command":"git commit"}' | node hook.mjs` run none of those — so it is
+// blanked, except in commands run by git/glab/gh, where quoted text is a commit
+// message or MR body that rules (attribution, MR template) must see. A heredoc
+// still present here is an argument (see withoutHeredocs) and is kept verbatim.
+const KEEP_QUOTED = new Set(['git', 'glab', 'gh'])
+const PREFIX_WORDS = new Set(['sudo', 'env', 'time', 'command', 'exec', 'nohup'])
+
+function headOf(words) {
+  for (const w of words) {
+    if (/^[A-Za-z_]\w*=/.test(w) || PREFIX_WORDS.has(w) || w.startsWith('-')) continue
+    return path.basename(w)
+  }
+  return ''
+}
+
+export function commandView(command) {
+  let out = ''
+  let raw = ''
+  let blank = ''
+  let words = []
+  let word = ''
+  let quote = null
+  let tags = []
+  const endWord = () => {
+    if (word) words.push(word)
+    word = ''
+  }
+  const add = (text, toBlank = text) => {
+    raw += text
+    blank += toBlank
+  }
+  const flush = (sep) => {
+    endWord()
+    out += (KEEP_QUOTED.has(headOf(words)) ? raw : blank) + sep
+    raw = blank = ''
+    words = []
+  }
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]
+    if (quote === "'") {
+      add(c, c === "'" ? c : '')
+      if (c === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (c === '\\') {
+        add(c + (command[i + 1] ?? ''), '')
+        i++
+        continue
+      }
+      add(c, c === '"' ? c : '')
+      if (c === '"') quote = null
+      continue
+    }
+    if (c === '\\') {
+      add(c + (command[i + 1] ?? ''))
+      word += command[i + 1] ?? ''
+      i++
+      continue
+    }
+    if (c === "'" || c === '"') {
+      quote = c
+      word += c
+      add(c)
+      continue
+    }
+    const heredoc = command.slice(i).match(/^<<-?\s*(['"]?)([\w-]+)\1/)
+    if (heredoc) {
+      tags.push(heredoc[2])
+      endWord()
+      add(heredoc[0])
+      i += heredoc[0].length - 1
+      continue
+    }
+    if (c === '\n' && tags.length) {
+      // Body of a heredoc kept as an argument: copied as is, apostrophes included.
+      const lines = command.slice(i + 1).split('\n')
+      let n = 0
+      for (const tag of tags) {
+        const end = lines.findIndex((l, k) => k >= n && l.trim() === tag)
+        if (end < 0) break
+        n = end + 1
+      }
+      tags = []
+      if (n) {
+        const body = lines.slice(0, n).join('\n')
+        add('\n' + body)
+        i += body.length + 1
+        flush('')
+        continue
+      }
+    }
+    const redirect = (c === '&' && (command[i - 1] === '>' || command[i - 1] === '<' || command[i + 1] === '>')) || (c === '|' && command[i - 1] === '>')
+    if (!redirect && (c === '\n' || c === ';' || c === '|' || c === '&')) {
+      const two = command[i + 1] === c && c !== '\n' && c !== ';'
+      flush(two ? c + c : c)
+      if (two) i++
+      continue
+    }
+    if (/\s/.test(c)) endWord()
+    else word += c
+    add(c)
+  }
+  flush('')
+  return out
 }
 
 export function bashWrites(command) {
@@ -232,7 +391,7 @@ function subject(input) {
     return {
       tool: 'Bash',
       files: [...copied.files, ...paths],
-      command: withoutHeredocs(command),
+      command: commandView(withoutHeredocs(command)),
       content,
       fileContent: [content, ...existing].filter(Boolean).join('\n'),
       ranges: null,
@@ -277,9 +436,13 @@ export function summary(unit) {
   const pick = (label) => lines.find((l) => l.startsWith(`**${label}:**`))
   const how = pick('How to apply')
   const except = pick('Except')
+  // A global rule is one line whose title already says everything; repeating the
+  // line (with its seen/last metadata) would only cost tokens.
   const action = how
     ? how.replace(/^\*\*How to apply:\*\*\s*/, '')
-    : lines.find((l) => l && !/^seen \d/i.test(l) && !l.startsWith('**')) || ''
+    : unit.source === 'global'
+      ? ''
+      : lines.find((l) => l && !/^seen \d/i.test(l) && !l.startsWith('**')) || ''
   const where = unit.source === 'global' ? '~/.claude/CLAUDE.md (global lessons)' : unit.source
   return [`• ${unit.title}`, action && `  ${action}`, except && `  ${except}`, `  ↳ ${where}`].filter(Boolean).join('\n')
 }

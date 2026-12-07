@@ -12,6 +12,11 @@ fixed budget on every run, so no periodic cleanup is needed.
 /plugin install task-memory@task-memory-marketplace
 ```
 
+The hooks run with Node.js 18+, which must be on the `PATH` Claude Code sees —
+not only your terminal's: an editor launched from the Dock may not load
+`nvm`. If `node` is missing, each new session starts with a one-line warning
+and lesson reminders stay off until it is fixed.
+
 ## Use
 
 - Run `/task-memory:capture-lessons` at the end of a task (or say "capture

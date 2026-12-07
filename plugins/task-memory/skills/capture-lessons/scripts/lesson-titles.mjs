@@ -7,7 +7,8 @@
 //   lesson-titles.mjs --show "HModal"     print the full rule(s) whose "file § title" contains the text
 //   lesson-titles.mjs --check [--root src]  run every content/file trigger over the code under
 //                                         root: how many files it matches, and which regexes are broken;
-//                                         also lists [[links]] between memory files that resolve to no file
+//                                         also lists [[links]] between memory files that resolve to no file,
+//                                         and frontmatter that YAML would refuse to parse
 //   options: --archive (include lesson_archive.md), --dir <memory dir>
 //
 // --grep matches title, How to apply, Except and trigger patterns but prints only
@@ -124,6 +125,61 @@ export function checkLinks(files) {
   return out
 }
 
+// Memory files without frontmatter: the index and the trend log (format.md §5, §6).
+const NO_FRONTMATTER = new Set(['MEMORY.md', 'lesson_stats.md'])
+
+// A plain (unquoted) YAML scalar that cannot be one: `: ` would open a nested
+// mapping ("Failed to parse frontmatter … compact mappings"), ` #` starts a
+// comment that silently cuts the value, and these first characters are YAML syntax.
+function plainScalarProblem(value) {
+  if (/:\s|:$/.test(value)) return "unquoted ': ' — wrap the value in double quotes"
+  if (/\s#/.test(value)) return "unquoted ' #' starts a comment — wrap the value in double quotes"
+  if (/^[&*!|>%@`]/.test(value)) return `value starts with '${value[0]}' — wrap it in double quotes`
+  return null
+}
+
+// No YAML library is available to a plugin script, so this checks the subset
+// memory files use: `key: value` lines, nested by indentation, values plain or
+// quoted (or a flow [..]/{..} collection, left alone). It catches what has
+// actually broken Claude Code's parser; it is not a full YAML validator.
+export function checkFrontmatter(files) {
+  const out = []
+  for (const [file, text] of files) {
+    if (NO_FRONTMATTER.has(file)) continue
+    const lines = text.split('\n')
+    if (lines[0] !== '---') {
+      out.push(`FRONTMATTER? · ${file} · no frontmatter (file must start with ---)`)
+      continue
+    }
+    const end = lines.indexOf('---', 1)
+    if (end < 0) {
+      out.push(`FRONTMATTER? · ${file} · frontmatter is never closed with ---`)
+      continue
+    }
+    const keys = new Set()
+    for (let i = 1; i < end; i++) {
+      const line = lines[i]
+      if (!line.trim() || line.trim().startsWith('#')) continue
+      const m = line.match(/^(\s*)([\w.-]+):(?:\s+(.*))?$/)
+      if (!m) {
+        out.push(`FRONTMATTER? · ${file}:${i + 1} · not a 'key: value' line`)
+        continue
+      }
+      if (!m[1]) keys.add(m[2])
+      const value = (m[3] || '').trim()
+      if (!value || /^[[{]/.test(value)) continue
+      const q = value[0]
+      let problem = null
+      if (q === '"' || q === "'") {
+        if (value.length < 2 || value[value.length - 1] !== q) problem = 'quoted value is not closed on the same line'
+      } else problem = plainScalarProblem(value)
+      if (problem) out.push(`FRONTMATTER? · ${file}:${i + 1} · ${problem}`)
+    }
+    for (const k of ['name', 'description']) if (!keys.has(k)) out.push(`FRONTMATTER? · ${file} · missing '${k}'`)
+  }
+  return out
+}
+
 function memoryFiles(dir) {
   let names = []
   try {
@@ -143,9 +199,12 @@ function main(argv) {
   if (argv.includes('--check')) {
     const root = path.resolve(opt('--root') || (fs.existsSync('src') ? 'src' : '.'))
     const lines = checkTriggers(rules, codeFiles(root))
-    const links = checkLinks(memoryFiles(dir))
+    const mem = memoryFiles(dir)
+    const links = checkLinks(mem)
+    const frontmatter = checkFrontmatter(mem)
     process.stdout.write((lines.length ? lines.join('\n') : '(no content/file triggers)') + '\n')
     if (links.length) process.stdout.write(links.join('\n') + '\n')
+    if (frontmatter.length) process.stdout.write(frontmatter.join('\n') + '\n')
     return
   }
   const show = opt('--show')
