@@ -13,7 +13,7 @@ Keep the frontmatter keys that system already uses (`name`, `description`,
 4. The archive
 5. Task files
 6. The MEMORY.md index
-7. Global lessons in ~/.claude/CLAUDE.md
+7. Global lessons (~/.claude/CLAUDE.md and ~/.claude/task-memory/)
 8. Size budgets
 
 ---
@@ -24,12 +24,15 @@ Keep the frontmatter keys that system already uses (`name`, `description`,
 |---|---|
 | Project memory dir | The directory named in the system prompt line "You have a persistent file-based memory at `...`". If that line is missing: the `autoMemoryDirectory` setting (`.claude/settings.local.json`, else `~/.claude/settings.json`) if set, else `~/.claude/projects/<the directory the session started in, every non-alphanumeric character replaced by "-">/memory/`. |
 | Project lessons | `<memory dir>/lesson_<topic>.md` |
-| Archive | `<memory dir>/lesson_archive.md` (not listed in the index) |
+| Archive | `<memory dir>/lesson_archive.md` (not listed in the index; its triggers stay active, see §4) |
 | Task memory | `<memory dir>/task_<task-id>.md` |
 | Trend log | `<memory dir>/lesson_stats.md` (not listed in the index) |
+| Hits log | `<memory dir>/lesson_hits.jsonl`, written by the hook (not listed in the index; see §2) |
 | Inbox | any other `type: feedback` or `type: project` file in the memory dir |
 | Index | `<memory dir>/MEMORY.md` |
-| Global lessons | A marked section inside `~/.claude/CLAUDE.md` |
+| Global lessons, always in context | A marked section inside `~/.claude/CLAUDE.md` |
+| Global lessons, hook only | `~/.claude/task-memory/lessons.md` (topic-file format) |
+| Global archive | `~/.claude/task-memory/lessons_archive.md` (its triggers stay active) |
 
 If the user explicitly names a memory dir or a global file to use, use those
 paths instead.
@@ -137,6 +140,16 @@ apply self-sufficient.
 | `ask` | pauses and asks the user, showing the rule (Claude gets it as context too) — until the user allows one such action on that file in the session (a denied action that is retried is asked again) | rules where the user decides case by case |
 | `block` | refuses the action and tells Claude why, every time | rules with no exceptions |
 
+A rule in an archive (§4) keeps its triggers and checkpoints, but its triggers
+run at `remind` whatever level they name: nobody has reviewed an archived
+trigger for a while, and a stale reminder costs a few lines where a stale ask
+or block would stop the user's work.
+
+Every time a rule reaches Claude or the user (shown, asked, blocked, and an
+ask the user then allowed), the hook appends one line to `lesson_hits.jsonl`.
+`lesson-titles.mjs --hits` summarises it per rule; capture-lessons digests it
+(SKILL.md step 6) and clears it.
+
 After adding or changing a `content`/`file` trigger, run
 `node "<skill dir>/scripts/lesson-titles.mjs" --check` in the project: it
 prints how many code files each trigger matches today and flags `WIDE` for an
@@ -199,20 +212,30 @@ A loose file whose content turns out to be a durable fact rather than a lesson
 
 ## 4. The archive
 
-`lesson_archive.md` holds rules that are not currently pulling their weight in
-the index but might matter again. Same rule format as a topic file, grouped
-under `# <topic>` headings, plus an `Archived <YYYY-MM-DD> — <reason>` line.
+`lesson_archive.md` holds rules that no longer earn a line in the index. Same
+rule format as a topic file, grouped under `# <topic>` headings, plus an
+`Archived <YYYY-MM-DD> — <reason>` line. The global section has its own archive,
+`~/.claude/task-memory/lessons_archive.md` (§7).
+
+Archiving takes a rule out of what is loaded every session — never out of
+action. The hook still reads archived rules: their triggers fire at `remind`
+(§2) and their checkpoints are still listed. So before archiving a rule, give
+it a `**Trigger:**` or `**Checkpoint:**` if the action it guards has any
+recognisable shape; an archived rule with neither is only found when a capture
+searches the archive.
 
 A rule that has not recurred for a long time has most likely been *working* —
-that is not a reason to delete it. Archive instead: it leaves the index (no
-context cost) but is not lost. Delete outright only when the rule is wholly obsolete —
+that is not a reason to delete it, and when its trigger shows up in the hits
+log as `asked`/`blocked`, it is the trigger doing that work: keep such a rule
+out of the archive. Delete outright only when the rule is wholly obsolete —
 the project dropped the library, the process changed, the user reversed the
 preference. When only part of it is outdated (a library version fixed the
 bug it guarded against, a BE field was renamed), rewrite it in place instead —
 see *Outdated rules* in the capture skill.
 
-If an archived rule's mistake happens again, move it back into its topic file
-and count it as a slip.
+An archived rule comes back to its topic file (counted as a slip) when its
+mistake happens again, or when the hits log shows its trigger fired
+(`ARCHIVED` lines of `--hits`): it is guarding something that still happens.
 
 ## 5. Task files
 
@@ -271,34 +294,54 @@ One line per file, at most ~30 lines. Order:
 
 The index is always loaded but the files behind it are opened only when a
 session judges them relevant, so the hook must let a session decide from the
-line alone. Name the concrete rules ("resize images before upload; never touch
+line alone.
+
+A rule with a `**Trigger:**` or `**Checkpoint:**` is put in front of Claude by
+the hook at the moment it matters, so the index does not need to name it: a
+topic's hook names only its rules that have neither. A topic whose rules all
+have one gets no index line at all — capture-lessons still finds it through
+`lesson-titles.mjs`, which reads every topic file, listed or not. Name the concrete rules ("resize images before upload; never touch
 shared base components"), never a category ("misc lessons"). A rule that has
-slipped should be spelled out in the hook itself — unless it has a trigger,
-which already surfaces it at the right moment. Keep each hook under ~150
+slipped and has no trigger or checkpoint should be spelled out in the hook
+itself. Keep each hook under ~150
 characters; when one grows past that, rules are being crammed into the index
 instead of getting triggers.
 
-## 7. Global lessons in ~/.claude/CLAUDE.md
+## 7. Global lessons (~/.claude/CLAUDE.md and ~/.claude/task-memory/)
 
 Lessons that apply in any project (how the user wants commits made, reply
-language, general working habits) live in one section of the user's personal
-`~/.claude/CLAUDE.md`, delimited so the skills can rewrite it without touching
-anything else in that file:
+language, general working habits) are global. They come in two layers, because
+`~/.claude/CLAUDE.md` is loaded in every session of every project:
 
-```markdown
-<!-- task-memory:global-lessons:start -->
-## Lessons learned (all projects)
-- <Rule> — seen <N>× · last <YYYY-MM-DD>[ · **Trigger:** <kind> `<pattern>` · <level>]
-<!-- task-memory:global-lessons:end -->
-```
+1. **Always in context** — one section of `~/.claude/CLAUDE.md`, delimited so
+   the skills can rewrite it without touching anything else in that file. Only
+   rules that must be in mind all the time go here: those with no trigger or
+   checkpoint (reply language, ask before extra work), and those whose mistake
+   starts long before any action a trigger could catch.
 
-One line per entry; this file is loaded in every session of every project. If
-the markers are missing, append the section at the end of the file; if the
-file does not exist, create it with just this section.
+   ```markdown
+   <!-- task-memory:global-lessons:start -->
+   ## Lessons learned (all projects)
+   - <Rule> — seen <N>× · last <YYYY-MM-DD>[ · **Trigger:** <kind> `<pattern>` · <level>]
+   <!-- task-memory:global-lessons:end -->
+   ```
+
+   One line per entry. If the markers are missing, append the section at the
+   end of the file; if the file does not exist, create it with just this section.
+
+2. **Hook only** — `~/.claude/task-memory/lessons.md`, in topic-file format
+   (§2), read by the hook and by `lesson-titles.mjs` but never loaded into a
+   session. A global rule moves here when every moment it matters is covered by
+   its triggers or checkpoints (e.g. "squash before opening an MR" with
+   `**Checkpoint:** mr`). Its title must stand alone, since a checkpoint shows
+   only the title.
+
+Archived global rules go to `~/.claude/task-memory/lessons_archive.md` (§4).
+`TASK_MEMORY_GLOBAL_DIR` moves both hook-only files elsewhere.
 
 A rule found in a project memory dir that is really project-independent (it
-says nothing about this codebase, stack or team) belongs here instead — it is
-invisible to every other project where it is now.
+says nothing about this codebase, stack or team) belongs in one of these
+layers instead — it is invisible to every other project where it is now.
 
 ## 8. Size budgets
 
@@ -310,6 +353,6 @@ nothing grows.
 | Thing | Budget | When exceeded |
 |---|---|---|
 | MEMORY.md | ~30 lines | merge overlapping topics; archive the least-seen rules |
-| Global lessons section | ~15 lines | merge overlapping entries; archive the least-seen |
+| Global lessons section | ~15 lines | move rules covered by a trigger/checkpoint to `~/.claude/task-memory/lessons.md`; merge overlapping entries; archive the least-seen |
 | Rules per topic file | ~10 | merge similar rules, archive, or split the topic |
 | Task file | ~15 lines | trim to what the next session needs |

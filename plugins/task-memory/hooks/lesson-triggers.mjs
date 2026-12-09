@@ -25,6 +25,20 @@ const CHECKPOINT_EVENTS = {
   review: /\bglab\s+(api\b[^\n]*\/discussions|mr\s+note)\b|\bgh\s+pr\s+(review|comment)\b/,
 }
 const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|cs|py|java|kt|swift|dart|go|rb|php|css|scss)$/i
+// Moments when a task reaches a milestone: the PostToolUse hook reminds Claude,
+// once per session per kind, to offer capture-lessons (SKILL.md "When to offer it").
+const MILESTONES = {
+  push: /\bgit\s+push\b/,
+  mr: /\b(glab\s+mr\s+create|gh\s+pr\s+create)\b/,
+  merge: /\b(glab\s+mr\s+merge|gh\s+pr\s+merge)\b/,
+}
+// The project archive and the hook-only global files (format.md §4, §7).
+export const ARCHIVE = 'lesson_archive.md'
+export const HITS = 'lesson_hits.jsonl'
+const GLOBAL_LESSONS = 'lessons.md'
+const GLOBAL_ARCHIVE = 'lessons_archive.md'
+// Past this size the hits log keeps only its newest half; capture-lessons clears it after digesting.
+const HITS_MAX_BYTES = 128 * 1024
 
 function readJson(file) {
   try {
@@ -79,8 +93,15 @@ export function memoryDir(input, { home = os.homedir() } = {}) {
   return path.join(projects, encode(cwd), 'memory')
 }
 
-function globalFile() {
+export function globalFile() {
   return process.env.TASK_MEMORY_GLOBAL || path.join(os.homedir(), '.claude', 'CLAUDE.md')
+}
+
+// Global rules that need not be in context every session — every moment they
+// matter is caught by a trigger or checkpoint — live here, read only by the hook
+// and by capture-lessons, next to the global archive.
+export function globalDir() {
+  return process.env.TASK_MEMORY_GLOBAL_DIR || path.join(os.homedir(), '.claude', 'task-memory')
 }
 
 function read(file) {
@@ -127,19 +148,32 @@ export function globalTitle(text) {
     .trim()
 }
 
-export function parseUnits(text, source) {
-  return parseRules(text, source).filter((u) => u.triggers.length || u.checkpoints.length)
+// An archived rule left the index but keeps its triggers, capped at `remind`: a
+// trigger nobody has reviewed for a while may have gone stale, and a stale reminder
+// costs a few lines where a stale ask or block would stop the user's work.
+export function parseUnits(text, source, { archived = false } = {}) {
+  return parseRules(text, source)
+    .filter((u) => u.triggers.length || u.checkpoints.length)
+    .map((u) => (archived ? { ...u, archived, triggers: u.triggers.map((t) => ({ ...t, level: 'remind' })) } : u))
+}
+
+// Every file rules are read from: [path, source, archived]. Sources: a project
+// topic file by name, `global` for the section in ~/.claude/CLAUDE.md, and
+// `global:<file>` for the hook-only global files.
+export function ruleSources(dir, { archive = true } = {}) {
+  let files = []
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.startsWith('lesson_') && f.endsWith('.md') && f !== 'lesson_stats.md')
+  } catch {}
+  const out = files.sort().map((f) => [path.join(dir, f), f, f === ARCHIVE])
+  out.push([globalFile(), 'global', false])
+  out.push([path.join(globalDir(), GLOBAL_LESSONS), `global:${GLOBAL_LESSONS}`, false])
+  out.push([path.join(globalDir(), GLOBAL_ARCHIVE), `global:${GLOBAL_ARCHIVE}`, true])
+  return archive ? out : out.filter(([, , archived]) => !archived)
 }
 
 export function loadUnits(dir) {
-  const units = []
-  let files = []
-  try {
-    files = fs.readdirSync(dir).filter((f) => f.startsWith('lesson_') && f.endsWith('.md') && f !== 'lesson_archive.md')
-  } catch {}
-  for (const f of files) units.push(...parseUnits(read(path.join(dir, f)), f))
-  units.push(...parseUnits(read(globalFile()), 'global'))
-  return units
+  return ruleSources(dir).flatMap(([file, source, archived]) => parseUnits(read(file), source, { archived }))
 }
 
 function globToRegExp(glob) {
@@ -443,8 +477,33 @@ export function summary(unit) {
     : unit.source === 'global'
       ? ''
       : lines.find((l) => l && !/^seen \d/i.test(l) && !l.startsWith('**')) || ''
-  const where = unit.source === 'global' ? '~/.claude/CLAUDE.md (global lessons)' : unit.source
+  const where = sourceLabel(unit.source) + (unit.archived ? ' (archived)' : '')
   return [`• ${unit.title}`, action && `  ${action}`, except && `  ${except}`, `  ↳ ${where}`].filter(Boolean).join('\n')
+}
+
+export function sourceLabel(source) {
+  if (source === 'global') return '~/.claude/CLAUDE.md (global lessons)'
+  if (source.startsWith('global:')) return `~/.claude/task-memory/${source.slice('global:'.length)}`
+  return source
+}
+
+// Every time a rule reaches Claude or the user, one JSON line goes to the hits log
+// in the project memory dir. capture-lessons reads it (`lesson-titles.mjs --hits`)
+// to restore archived rules that still fire, to soften asks the user always
+// allows, and to keep rules that keep stopping a mistake out of the archive.
+export function hitsLog(dir, today = new Date().toISOString().slice(0, 10)) {
+  const file = path.join(dir, HITS)
+  return (unit, event) => {
+    const line = JSON.stringify({ date: today, rule: unit.title, source: unit.source, archived: !!unit.archived, event }) + '\n'
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      fs.appendFileSync(file, line)
+      if (fs.statSync(file).size > HITS_MAX_BYTES) {
+        const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean)
+        fs.writeFileSync(file, lines.slice(Math.floor(lines.length / 2)).join('\n') + '\n')
+      }
+    } catch {}
+  }
 }
 
 // Reminders are shown once per session per rule: after that the rule is
@@ -492,12 +551,40 @@ const askKey = (h, s) => `ask:${h.unit.id}@${s.files[0] || ''}`
 
 // PostToolUse: the action ran, so the user allowed it — only now is an ask
 // marked as answered for this file. A denied action that is retried is asked again.
-export function markAllowed(input, units, store) {
+// Only an ask actually put to the user is logged as allowed: once the file is
+// marked, later actions on it were never asked.
+export function markAllowed(input, units, store, log) {
   const s = subject(input)
-  for (const h of hitsFor(s, units)) if (h.level === 'ask') store?.add(askKey(h, s))
+  for (const h of hitsFor(s, units)) {
+    if (h.level !== 'ask' || store?.has(askKey(h, s))) continue
+    store?.add(askKey(h, s))
+    log?.(h.unit, 'allowed')
+  }
 }
 
-export function decide(input, units, store) {
+export function milestoneEvents(s) {
+  return s.tool === 'Bash' ? Object.keys(MILESTONES).filter((m) => MILESTONES[m].test(s.command)) : []
+}
+
+// PostToolUse after a push, an MR/PR or a merge: the offer to capture lessons is
+// a line in SKILL.md, easily forgotten mid-task, so the hook raises it — once per
+// session per kind of milestone. Whether to ask is still Claude's call.
+export function milestone(input, store) {
+  const fresh = milestoneEvents(subject(input)).filter((m) => !store?.has(`milestone:${m}`))
+  if (!fresh.length) return null
+  for (const m of fresh) store?.add(`milestone:${m}`)
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PostToolUse',
+      additionalContext:
+        `Task milestone (${fresh.join('/')}) — task-memory: if this task had corrections from the user or a reviewer ` +
+        'since its last capture (`last_capture` in the task file), offer capture-lessons with one short question. ' +
+        'If nothing was corrected, say nothing about it.',
+    },
+  }
+}
+
+export function decide(input, units, store, log) {
   const s = subject(input)
   const hits = hitsFor(s, units)
   // remind: once per session (once per file for a slipped rule). ask: until the
@@ -514,11 +601,12 @@ export function decide(input, units, store) {
   if (listed.length) {
     parts.push(
       `Checkpoint before ${events.join('/')} — confirm each of these was respected (open the file only if unsure):\n` +
-        listed.map((u) => `• ${short(u.title)} (${u.source === 'global' ? 'global' : u.source})`).join('\n')
+        listed.map((u) => `• ${short(u.title)} (${u.source}${u.archived ? ', archived' : ''})`).join('\n')
     )
   }
   const text = parts.join('\n\n')
   for (const h of shown) if (h.level === 'remind') store?.add(key(h))
+  for (const h of shown) log?.(h.unit, { remind: 'shown', ask: 'asked', block: 'blocked' }[h.level])
   const header = 'Recorded lesson (task-memory) for what you are about to do (open the rule at ↳ only if you need its Why):'
   if (level === 'remind') {
     return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: `${header}\n\n${text}` } }
@@ -552,11 +640,15 @@ async function main() {
     } catch {}
     return
   }
+  const dir = memoryDir(input)
+  const store = seenStore(input.session_id)
   if (process.argv.includes('--post')) {
-    markAllowed(input, loadUnits(memoryDir(input)), seenStore(input.session_id))
+    markAllowed(input, loadUnits(dir), store, hitsLog(dir))
+    const out = milestone(input, store)
+    if (out) process.stdout.write(JSON.stringify(out))
     return
   }
-  const out = decide(input, loadUnits(memoryDir(input)), seenStore(input.session_id))
+  const out = decide(input, loadUnits(dir), store, hitsLog(dir))
   if (out) process.stdout.write(JSON.stringify(out))
 }
 

@@ -9,7 +9,13 @@
 //                                         root: how many files it matches, and which regexes are broken;
 //                                         also lists [[links]] between memory files that resolve to no file,
 //                                         and frontmatter that YAML would refuse to parse
-//   options: --archive (include lesson_archive.md), --dir <memory dir>
+//                                         and titles so alike they may be one rule (SIMILAR?)
+//   lesson-titles.mjs --hits [--clear]   what the hook logged per rule (shown/asked/allowed/blocked),
+//                                         archived rules marked; --clear empties the log after digesting
+//   options: --archive (include the project and global archives), --dir <memory dir>
+//
+// Rules are read from the project topic files, the section in ~/.claude/CLAUDE.md
+// and the hook-only global files in ~/.claude/task-memory/ (format.md §7).
 //
 // --grep matches title, How to apply, Except and trigger patterns but prints only
 // the title: a rule worded differently is still found through the component,
@@ -18,7 +24,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { memoryDir, parseRules } from '../../../hooks/lesson-triggers.mjs'
+import { HITS, memoryDir, parseRules, ruleSources } from '../../../hooks/lesson-triggers.mjs'
 
 const CODE_FILE = /\.(tsx?|jsx?|mjs|cjs|vue|cs|py|java|kt|swift|dart|go|rb|php|css|scss)$/i
 const SKIP_DIR = new Set(['node_modules', '.git', 'build', 'dist', 'Pods', 'android', 'ios', '.next', 'coverage'])
@@ -34,15 +40,10 @@ function read(file) {
   }
 }
 
-export function loadRules(dir, { archive = false, globalFile } = {}) {
-  let files = []
-  try {
-    files = fs.readdirSync(dir).filter((f) => f.startsWith('lesson_') && f.endsWith('.md') && f !== 'lesson_stats.md')
-  } catch {}
-  if (!archive) files = files.filter((f) => f !== 'lesson_archive.md')
-  const rules = files.sort().flatMap((f) => parseRules(read(path.join(dir, f)), f))
-  if (globalFile) rules.push(...parseRules(read(globalFile), 'global'))
-  return rules
+export function loadRules(dir, { archive = false } = {}) {
+  return ruleSources(dir, { archive }).flatMap(([file, source, archived]) =>
+    parseRules(read(file), source).map((r) => (archived ? { ...r, archived } : r))
+  )
 }
 
 export function searchable(rule) {
@@ -85,25 +86,77 @@ function codeFiles(root, out = []) {
 }
 
 // One line per content/file trigger: how many code files under root it matches today.
+// An archived rule's triggers run at `remind` whatever they say, so they are never WIDE,
+// but a broken regex in one is reported like any other.
 export function checkTriggers(rules, files, readFile = (f) => fs.readFileSync(f, 'utf8')) {
   const texts = files.map((f) => [f, readFile(f)])
   const out = []
   for (const r of rules) {
+    const where = `${r.source}${r.archived ? ' (archived)' : ''} § ${r.title}`
     for (const t of r.triggers.filter((x) => x.kind === 'content' || x.kind === 'file')) {
+      const level = r.archived ? 'remind' : t.level
       const m = t.pattern.match(/^\/(.*)\/([a-z]*)$/)
       let re
       try {
         re = m ? new RegExp(m[1], m[2]) : new RegExp(t.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       } catch (e) {
-        out.push(`BROKEN · ${t.kind} ${t.level} · ${r.source} § ${r.title} · ${t.pattern}`)
+        out.push(`BROKEN · ${t.kind} ${level} · ${where} · ${t.pattern}`)
         continue
       }
       const n = texts.filter(([, text]) => re.test(text)).length
-      const flag = t.level !== 'remind' && n > WIDE ? 'WIDE   ' : 'ok     '
-      out.push(`${flag}· ${n} files · ${t.kind} ${t.level} · ${r.source} § ${r.title}`)
+      const flag = level !== 'remind' && n > WIDE ? 'WIDE   ' : 'ok     '
+      out.push(`${flag}· ${n} files · ${t.kind} ${level} · ${where}`)
     }
   }
   return out
+}
+
+// Titles that share most of their words are probably one rule recorded twice, or two
+// rules that should be generalised into one (SKILL.md step 5). Only a hint: the
+// capture still opens both and decides.
+const STOP = new Set(['the', 'and', 'for', 'not', 'before', 'with', 'when', 'from', 'into', 'that', 'this', 'khi', 'thì', 'của', 'cho', 'với', 'không'])
+const titleWords = (title) =>
+  new Set((title.toLowerCase().match(/[\p{L}\p{N}_.@/-]+/gu) || []).filter((w) => w.length > 1 && !STOP.has(w)))
+
+export function checkSimilar(rules, threshold = 0.5) {
+  const words = rules.map((r) => titleWords(r.title))
+  const out = []
+  for (let i = 0; i < rules.length; i++) {
+    for (let j = i + 1; j < rules.length; j++) {
+      const shared = [...words[i]].filter((w) => words[j].has(w)).length
+      const union = words[i].size + words[j].size - shared
+      if (shared >= 3 && union && shared / union >= threshold) {
+        out.push(`SIMILAR? · ${rules[i].source} § ${rules[i].title} ~ ${rules[j].source} § ${rules[j].title}`)
+      }
+    }
+  }
+  return out
+}
+
+// The hook's log, one line per rule: how often it reached Claude (shown), stopped
+// for the user (asked → allowed, the rest denied or abandoned) or refused (blocked).
+export function summariseHits(text) {
+  const byRule = new Map()
+  for (const line of text.split('\n')) {
+    let e
+    try {
+      e = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const key = `${e.source} § ${e.rule}`
+    const r = byRule.get(key) || { key, archived: false, shown: 0, asked: 0, allowed: 0, blocked: 0, last: '' }
+    if (e.event in r) r[e.event]++
+    r.archived ||= !!e.archived
+    if (e.date > r.last) r.last = e.date
+    byRule.set(key, r)
+  }
+  return [...byRule.values()]
+    .sort((a, b) => b.archived - a.archived || b.last.localeCompare(a.last))
+    .map((r) => {
+      const counts = ['shown', 'asked', 'allowed', 'blocked'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`)
+      return `${r.archived ? 'ARCHIVED · ' : ''}${counts.join(', ')} · last ${r.last} · ${r.key}`
+    })
 }
 
 // [[slug]] links between memory files resolve by frontmatter `name:` or by file stem.
@@ -194,19 +247,25 @@ function main(argv) {
     return i >= 0 ? argv[i + 1] : undefined
   }
   const dir = opt('--dir') || process.env.TASK_MEMORY_DIR || memoryDir({ cwd: process.cwd() })
-  const globalFile = process.env.TASK_MEMORY_GLOBAL || path.join(process.env.HOME || '', '.claude', 'CLAUDE.md')
-  const rules = loadRules(dir, { archive: argv.includes('--archive'), globalFile })
-  if (argv.includes('--check')) {
-    const root = path.resolve(opt('--root') || (fs.existsSync('src') ? 'src' : '.'))
-    const lines = checkTriggers(rules, codeFiles(root))
-    const mem = memoryFiles(dir)
-    const links = checkLinks(mem)
-    const frontmatter = checkFrontmatter(mem)
-    process.stdout.write((lines.length ? lines.join('\n') : '(no content/file triggers)') + '\n')
-    if (links.length) process.stdout.write(links.join('\n') + '\n')
-    if (frontmatter.length) process.stdout.write(frontmatter.join('\n') + '\n')
+  if (argv.includes('--hits')) {
+    const file = path.join(dir, HITS)
+    const lines = summariseHits(read(file))
+    process.stdout.write((lines.length ? lines.join('\n') : '(no hits logged)') + '\n')
+    if (argv.includes('--clear')) fs.rmSync(file, { force: true })
     return
   }
+  if (argv.includes('--check')) {
+    // Archived triggers still run (at remind), so they are checked too.
+    const all = loadRules(dir, { archive: true })
+    const root = path.resolve(opt('--root') || (fs.existsSync('src') ? 'src' : '.'))
+    const lines = checkTriggers(all, codeFiles(root))
+    const mem = memoryFiles(dir)
+    const extra = [...checkLinks(mem), ...checkFrontmatter(mem), ...checkSimilar(all)]
+    process.stdout.write((lines.length ? lines.join('\n') : '(no content/file triggers)') + '\n')
+    if (extra.length) process.stdout.write(extra.join('\n') + '\n')
+    return
+  }
+  const rules = loadRules(dir, { archive: argv.includes('--archive') })
   const show = opt('--show')
   const lines = show ? showRules(rules, show) : titleLines(rules, opt('--grep'))
   process.stdout.write((lines.length ? lines.join(show ? '\n\n' : '\n') : '(no matching rule)') + '\n')

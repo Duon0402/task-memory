@@ -68,15 +68,34 @@ them by title before every commit, MR or review reply.
 each (`seen · file § title`, `--grep` to filter, `--show` to print one in
 full), so a session can shortlist by title before reading rule bodies.
 `--check` runs every code trigger over the project and reports how many files
-it matches, flagging triggers too wide to `ask` on and regexes that are broken, and lists `[[links]]` between memory files that no longer resolve.
+it matches, flagging triggers too wide to `ask` on and regexes that are broken, and lists `[[links]]` between memory files that no longer resolve and titles so alike they may be one rule.
+`--hits` summarises what the hook logged per rule (see below).
 
 A `file` trigger sees existing code too, but only near the lines being edited
 (`· near <lines>`, default 40), and an `ask` stops being raised for a file once the user has allowed one such edit in the session; a denied edit that is retried is asked again.
 
 `capture-lessons` adds triggers to rules that point at a concrete path, command
-or code pattern. Rules that need judgment have no trigger and stay in the
-`MEMORY.md` index. The hook needs `node` on your `PATH`. It only reads your
-lesson files, and when nothing matches it does nothing.
+or code pattern. Since the hook raises those rules at the right moment, the
+`MEMORY.md` index names only rules that need judgment and have no trigger or
+checkpoint, which keeps what every session loads small. The hook needs `node`
+on your `PATH`. It only reads your lesson files, and when nothing matches it
+does nothing.
+
+### Archived rules keep working
+
+Rules that no longer earn a place in the index move to an archive. Archiving
+takes a rule out of every session's context, not out of action: the hook still
+reads the archives, their triggers fire as reminders (an archived `ask` or
+`block` is softened to `remind`, since nobody has reviewed it for a while) and
+their checkpoints are still listed.
+
+Each time a rule reaches Claude or you (shown, asked, allowed, blocked), the
+hook appends one line to `lesson_hits.jsonl` in the project memory. The next
+`capture-lessons` run reads it: an archived rule whose trigger fired comes back
+to its topic file, an `ask` you allowed every time is narrowed or lowered to
+`remind`, and a rule whose trigger keeps stopping a mistake is never archived.
+After a push, an MR/PR or a merge, a PostToolUse hook reminds Claude (once per
+session) to offer a capture if the task had corrections.
 
 ## Where the data lives
 
@@ -86,9 +105,13 @@ Code's own memory locations:
 | What | Where |
 |---|---|
 | Project lessons, task notes | `~/.claude/projects/<project>/memory/` |
-| Lessons for all projects | a marked section in `~/.claude/CLAUDE.md` |
+| Project archive, hits log | `lesson_archive.md`, `lesson_hits.jsonl` in the same folder |
+| Lessons for all projects, always in context | a marked section in `~/.claude/CLAUDE.md` |
+| Lessons for all projects, raised by the hook only | `~/.claude/task-memory/lessons.md` (+ `lessons_archive.md`) |
 
-Nothing is written into your repositories. Each machine and each project
+Global rules that a trigger or checkpoint already covers live in
+`~/.claude/task-memory/` instead of `CLAUDE.md`, so they cost nothing until
+they fire. Nothing is written into your repositories. Each machine and each project
 builds up its own lessons; installing the plugin starts you with none.
 
 The file formats are in

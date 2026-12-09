@@ -25,7 +25,9 @@ At a milestone (commit, push, MR opened, review fixes pushed, merged), ask one
 short question offering to capture lessons — only if something in this task
 actually went wrong and got corrected since the last capture (`last_capture`
 in the task file). A task that is pushed five times should not be asked five
-times. If nothing was corrected, stay quiet.
+times. If nothing was corrected, stay quiet. The plugin's PostToolUse hook
+raises this moment after a push, an MR/PR or a merge (once per session per
+kind), so it does not depend on remembering this paragraph.
 
 ## Steps
 
@@ -71,7 +73,10 @@ reader to skim.
 
 - **Global** (format.md §7) when the rule says nothing about this codebase,
   stack or team — how the user likes commits, reply language, asking before
-  risky actions.
+  risky actions. Then pick the layer: `~/.claude/CLAUDE.md` only if the rule
+  must be in mind all the time (no trigger or checkpoint can catch the moment
+  it matters); otherwise `~/.claude/task-memory/lessons.md`, which costs
+  nothing until its trigger or checkpoint fires.
 - **Project** (a topic file) otherwise.
 
 ### 5. Merge, don't append
@@ -86,7 +91,8 @@ node "<this skill's base directory>/scripts/lesson-titles.mjs" --archive --grep 
 node "<this skill's base directory>/scripts/lesson-titles.mjs" --show "HModal"       # full text of the matches
 ```
 
-`--grep` searches title, How to apply, Except and trigger patterns, so grep
+`--archive` covers both the project and the global archive. `--grep` searches
+title, How to apply, Except and trigger patterns, so grep
 for the component, command or path the candidate is about, not only its
 wording. Shortlist generously — every title in the candidate's topic plus every
 grep hit — and open each shortlisted rule; the same mistake is often worded
@@ -157,7 +163,8 @@ into one that is actually applied. Default to `remind`; use `block` only when
 the user has said "never". Then run `scripts/lesson-titles.mjs --check` in the
 project and narrow any trigger it flags `WIDE` or `BROKEN` (format.md §2) — a
 mistake-shaped `ask` that matches dozens of files interrupts every edit of
-them. List triggers you added in the report, with their `--check` file count.
+them. It also lists `SIMILAR?` pairs of titles (archives included): open both
+and merge or generalise them when they are one rule. List triggers you added in the report, with their `--check` file count.
 
 A rule that needs judgment and has no code pattern (keep project-wide patterns,
 verify each review point, ask before committing) gets a `**Checkpoint:**` line
@@ -172,13 +179,27 @@ This is what keeps memory from growing, so do it even when step 3 kept nothing.
 - **Digest the whole inbox**, not only this task's files. Lessons go through
   steps 3–5; task notes go into the matching `task_<id>.md`; durable facts
   become `type: reference`; delete each loose file once its content has a home.
+- **Digest the hits log.** Run
+  `scripts/lesson-titles.mjs --hits`; it summarises `lesson_hits.jsonl` per
+  rule (format.md §2). Then:
+  - `ARCHIVED` line → the archived rule's trigger fired, so the mistake it
+    guards still comes up: move the rule back to its topic file and bump
+    `Seen` (a slip only if the mistake was actually made).
+  - an `ask` the user allowed every time (`asked N, allowed N`, N ≥ 3) → the
+    trigger interrupts without catching anything: narrow its pattern to the
+    wrong form, or lower it to `remind`.
+  - `asked` more than `allowed`, or `blocked` → the trigger stopped something:
+    note it, and keep that rule out of the archive in step 7.
+  Then `--hits --clear` empties the log, so the next run sees only new hits.
 - **Retire merged tasks.** For each task file, check whether its branch is
   merged into the default branch (e.g. `git branch -a --merged <default>`,
   or the task id appearing in `git log <default>`). For each merged one,
   extract anything reusable (format.md §5), then delete it. If git cannot
   tell, ask rather than guess.
 - **Fix misplaced scope** — project-independent rules sitting in project
-  memory move to the global section.
+  memory move to the global layers (step 4); a rule in the `~/.claude/CLAUDE.md`
+  section whose every moment is covered by its triggers or checkpoints moves
+  to `~/.claude/task-memory/lessons.md`.
 - **Check version-bound rules.** For every rule that names a library version
   (`≥1.4.0`, `<2.0`, "since v3"), compare it with the project's manifest
   (`package.json`, lockfile, `build.gradle`, …). If the version in use no longer
@@ -203,10 +224,19 @@ applying.
 
 ### 7. Rebuild the index and enforce budgets
 
-Rewrite `MEMORY.md` per format.md §6. Then check the budgets (format.md §8). If
-the index or global section is over, bring it under by, in order: merging
-overlapping topics or entries, then archiving the rules with the lowest `Seen`
-and oldest `last_seen`. Never archive a rule that slipped in this run.
+Rewrite `MEMORY.md` per format.md §6: a topic's hook names only its rules
+without a trigger or checkpoint, and a topic whose rules all have one gets no
+line. Then check the budgets (format.md §8). If the index or global section is
+over, bring it under by, in order: moving covered global rules to
+`~/.claude/task-memory/lessons.md`, merging overlapping topics or entries,
+then archiving the rules with the lowest `Seen` and oldest `last_seen`.
+
+Archiving keeps a rule's triggers working (at `remind`) but drops it from every
+session's context, so:
+- before archiving a rule, give it a `**Trigger:**` or `**Checkpoint:**` if
+  the action it guards has a recognisable shape (step 5);
+- never archive a rule that slipped in this run, nor one whose trigger
+  stopped something in the hits log (step 6) — it is quiet because it works.
 
 ### 8. Update the task file
 
@@ -244,6 +274,9 @@ A compact summary, one line per change:
 ± lesson_media-upload: "Resize before upload" — Except: signature images
 ⚑ lesson_code-style: trigger bash `/\bprettier\b/` · block
 → global: "No Co-Authored-By trailer" moved from project memory
+→ global hook-only: "Squash before the MR" moved out of CLAUDE.md (Checkpoint: mr)
+↺ lesson_archive → lesson_code-style: "prettier on whole files" (trigger fired 2× while archived)
+↓ lesson_ui: "Ask before editing BaseComponent" ask → remind (allowed 5/5)
 - inbox: feedback_prettier.md (merged)
 - task_ABC-12 (merged, deleted; repo location kept as reference)
 skipped: "approve button colour" (task-specific)
